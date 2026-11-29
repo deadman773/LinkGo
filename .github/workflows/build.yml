@@ -1,69 +1,89 @@
-Skip to content
-LinkGo
-Repository navigation
-Code
-Issues
-Pull requests
-Build LinkGo Release APK
-Fix dependencies and update Java setup in build.yml #2
-Annotations
-1 error and 1 warning
-build-android
-failed now in 5m 30s
-1s
-1s
-0s
-0s
-0s
-35s
-5s
-0s
-1s
-4m 45s
-[=====================                  ] 55% Unzipping... android-ndk-r28c/CHAN
-[=======================================] 100% Unzipping... android-ndk-r28c/CHA
+name: Build LinkGo Release APK
 
-Note: Some input files use or override a deprecated API.
-Note: Recompile with -Xlint:deprecation for details.
-Font asset "MaterialIcons-Regular.otf" was tree-shaken, reducing it from 1645184 to 6544 bytes (99.6% reduction). Tree-shaking can be disabled by providing the --no-tree-shake-icons flag when building your app.
-Font asset "CupertinoIcons.ttf" was tree-shaken, reducing it from 257628 to 844 bytes (99.7% reduction). Tree-shaking can be disabled by providing the --no-tree-shake-icons flag when building your app.
-Caught exception: Already watching path: /home/runner/work/LinkGo/LinkGo/android
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
 
-FAILURE: Build failed with an exception.
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
 
-* What went wrong:
-Execution failed for task ':startapp_sdk:checkReleaseAarMetadata' (registered by plugin 'com.android.internal.library').
-> A failure occurred while executing com.android.build.gradle.internal.tasks.CheckAarMetadataWorkAction
-   > An issue was found when checking AAR metadata:
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-       1.  Dependency 'com.startapp:inapp-sdk:5.5.2' requires libraries and applications that
-           depend on it to compile against version 36 or later of the
-           Android APIs.
+      - name: Extract project ZIP
+        run: |
+          for f in *.zip; do
+            unzip -o "$f" -x ".github/*"
+          done
 
-           :startapp_sdk is currently compiled against android-34.
+      - name: Fix dependencies and compatibility
+        run: |
+          sed -i 's/startapp_sdk: \^0\.5\.0/startapp_sdk: ^1.0.1/g' pubspec.yaml
+          sed -i 's/allPlaylists\.where((p) => p\.id == _playlist\.id)\.firstOrNull/allPlaylists.where((p) => p.id == _playlist.id).cast<PlaylistModel?>().firstWhere((_) => true, orElse: () => null)/g' lib/screens/playlist_detail_screen.dart
+          sed -i 's/_links\.where((l) => !l\.isCompleted)\.firstOrNull/_links.where((l) => !l.isCompleted).cast<LinkItemModel?>().firstWhere((_) => true, orElse: () => null)/g' lib/screens/playlist_detail_screen.dart
 
-           Recommended action: Update this project to use a newer compileSdk
-           of at least 36, for example 37.1.
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
-           Note that updating a library or application's compileSdk (which
-           allows newer APIs to be used) can be done separately from updating
-           targetSdk (which opts the app in to new runtime behavior) and
-           minSdk (which determines which devices the app can be installed
-           on).
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
 
-* Try:
-> Run with --stacktrace option to get the stack trace.
-> Run with --info or --debug option to get more log output.
-> Run with --scan to get full insights from a Build Scan (powered by Develocity).
-> Get more help at https://help.gradle.org.
+      - name: Generate Android project scaffolding
+        run: flutter create . --platforms=android --org com.linkgo --project-name linkgo
 
-BUILD FAILED in 4m 43s
-Running Gradle task 'assembleRelease'...                          283.9s
-Gradle task assembleRelease failed with exit code 1
-Error: Process completed with exit code 1.
-0s
-0s
-0s
-0s
-0s
-0s
+      - name: Configure LinkGo Android Manifest, Icons & Start.io Ads
+        run: python3 scripts/configure_android.py
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Update Android compileSdk to 36 for Start.io SDK
+        run: |
+          python3 - << 'EOF'
+          import glob, os, re
+
+          for path in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
+              if os.path.isfile(path):
+                  with open(path, "r", encoding="utf-8") as f:
+                      txt = f.read()
+                  txt = re.sub(r"\bcompileSdk\s*=\s*\S+", "compileSdk = 36", txt)
+                  txt = re.sub(r"\bcompileSdkVersion\s+\S+", "compileSdkVersion 36", txt)
+                  txt = re.sub(r"\bcompileSdk\s+[^\s=]+", "compileSdk 36", txt)
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(txt)
+                  print("Updated:", path)
+
+          pub_cache = os.environ.get("PUB_CACHE", os.path.expanduser("~/.pub-cache"))
+          pattern = os.path.join(pub_cache, "hosted", "pub.dev", "startapp_sdk-*", "android", "build.gradle*")
+          for path in glob.glob(pattern):
+              with open(path, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              txt = re.sub(r"\bcompileSdkVersion\s+\S+", "compileSdkVersion 36", txt)
+              txt = re.sub(r"\bcompileSdk\s*=\s*\S+", "compileSdk = 36", txt)
+              txt = re.sub(r"\bcompileSdk\s+[^\s=]+", "compileSdk 36", txt)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              print("Updated:", path)
+          EOF
+
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Prepare Release APK artifact
+        run: cp build/app/outputs/flutter-apk/app-release.apk LinkGo-v1.0.0-release.apk
+
+      - name: Upload LinkGo Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinkGo-Release-APK
+          path: LinkGo-v1.0.0-release.apk
+          retention-days: 30
